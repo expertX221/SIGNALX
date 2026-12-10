@@ -3,7 +3,7 @@ services:
     name: signalx
     runtime: python
     plan: free
-    buildCommand: corepack enable && corepack prepare yarn@1.22.22 --activate && yarn --cwd frontend install --frozen-lockfile && yarn --cwd frontend build && pip install -r backend/requirements.txt
+    buildCommand: npm --prefix frontend install --legacy-peer-deps && npm --prefix frontend run build && pip install -r backend/requirements.txt
     startCommand: cd backend && uvicorn server:app --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /health
     envVars:
