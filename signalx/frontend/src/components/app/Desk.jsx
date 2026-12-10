@@ -1,23 +1,24 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { Canvas } from "@react-three/fiber";
 import { useSettings } from "@/lib/settings";
 import { useApi } from "@/lib/api";
 import DeskShell, { TABS, MORE } from "./DeskShell";
 import Starfield from "@/components/three/Starfield";
-import Overview from "@/components/tabs/Overview";
-import Market from "@/components/tabs/Market";
-import Debate from "@/components/tabs/Debate";
-import Evidence from "@/components/tabs/Evidence";
-import Portfolio from "@/components/tabs/Portfolio";
-import Simulator from "@/components/tabs/Simulator";
-import Voice from "@/components/tabs/Voice";
-import Briefing from "@/components/tabs/Briefing";
-import Chat from "@/components/tabs/Chat";
-import AIResearch from "@/components/tabs/AIResearch";
-
+const LOADERS = {
+  overview: () => import("@/components/tabs/Overview"),
+  market: () => import("@/components/tabs/Market"),
+  debate: () => import("@/components/tabs/Debate"),
+  evidence: () => import("@/components/tabs/Evidence"),
+  portfolio: () => import("@/components/tabs/Portfolio"),
+  simulator: () => import("@/components/tabs/Simulator"),
+  voice: () => import("@/components/tabs/Voice"),
+  briefing: () => import("@/components/tabs/Briefing"),
+  chat: () => import("@/components/tabs/Chat"),
+  research: () => import("@/components/tabs/AIResearch"),
+};
+const VIEWS = Object.fromEntries(Object.entries(LOADERS).map(([id, load]) => [id, lazy(load)]));
 const IDS = [...TABS, ...MORE].map(([id]) => id);
-const VIEWS = { overview: Overview, market: Market, debate: Debate, evidence: Evidence, portfolio: Portfolio, simulator: Simulator, voice: Voice, briefing: Briefing, chat: Chat, research: AIResearch };
 const FALLBACK = [{ symbol: "RELIANCE.NS", name: "Reliance Industries", currency: "INR" }];
 export const tabFromHash = () => { const t = window.location.hash.split("/")[1]; return IDS.includes(t) ? t : "overview"; };
 
@@ -40,9 +41,20 @@ export default function Desk() {
   const sym = useApi("/symbols");
   const symbols = Array.isArray(sym.data?.results) && sym.data.results.length ? sym.data.results : FALLBACK;
   useEffect(() => {
+    const prefetch = () => {
+      ["overview", "market", "debate"].forEach((id) => LOADERS[id]());
+    };
+    let idleId;
+    let timerId;
+    if ("requestIdleCallback" in window) idleId = window.requestIdleCallback(prefetch, { timeout: 1800 });
+    else timerId = window.setTimeout(prefetch, 900);
     const on = () => setTab(tabFromHash());
     window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
+    return () => {
+      window.removeEventListener("hashchange", on);
+      if (idleId) window.cancelIdleCallback(idleId);
+      if (timerId) window.clearTimeout(timerId);
+    };
   }, []);
   const go = (id) => { window.location.hash = `desk/${id}`; window.scrollTo({ top: 0 }); };
   const View = VIEWS[tab];
@@ -54,7 +66,9 @@ export default function Desk() {
       <div className="relative z-10">
         <DeskShell tab={tab} onTab={go} symbols={symbols} onSymbol={setSymbol} onExit={() => { window.location.hash = ""; }} />
         <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 sm:py-10">
-          <motion.div key={tab} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}><View {...props} /></motion.div>
+          <Suspense fallback={<div className="min-h-[45vh] animate-pulse rounded-2xl border border-white/[0.06] bg-white/[0.02] p-6 text-sm text-zinc-400" role="status">Loading this research view…</div>}>
+            <motion.div key={tab} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}><View {...props} /></motion.div>
+          </Suspense>
         </main>
         <footer className="mx-auto max-w-[1440px] px-4 pb-10 sm:px-6">
           <p data-testid="disclaimer" className="border-t border-white/[0.07] pt-5 text-xs text-zinc-400">SIGNALX outputs are for research and simulation only. No personalised investment advice; no trades are placed. Market prices are fetched from Yahoo Finance and may be delayed; simulation scenarios are illustrative.</p>

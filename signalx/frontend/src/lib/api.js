@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 const BASE = process.env.REACT_APP_BACKEND_URL || (typeof window !== "undefined" ? window.location.origin : "");
 const cache = new Map();
+const inFlight = new Map();
 export const STALE_MS = 5 * 60 * 1000;
 
 async function request(path, opts) {
@@ -17,7 +18,13 @@ async function request(path, opts) {
   return body;
 }
 
-export const apiGet = (path) => request(path);
+export const apiGet = (path) => {
+  const active = inFlight.get(path);
+  if (active) return active;
+  const pending = request(path).finally(() => inFlight.delete(path));
+  inFlight.set(path, pending);
+  return pending;
+};
 export const apiSend = (path, method, data) =>
   request(path, { method, headers: { "Content-Type": "application/json" }, body: data ? JSON.stringify(data) : undefined });
 
@@ -29,7 +36,7 @@ export function useApi(path) {
     if (!path) return undefined;
     let alive = true;
     const c = cache.get(path);
-    setState({ data: c?.data ?? null, loading: true, error: null, fetchedAt: c?.at ?? null, stale: false });
+    setState({ data: c?.data ?? null, loading: !c?.data, error: null, fetchedAt: c?.at ?? null, stale: !!c?.data });
     apiGet(path)
       .then((d) => {
         if (!alive) return;

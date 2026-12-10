@@ -363,9 +363,11 @@ async def run_model_agent(agent_id, name, role, model_fn, prompt, valid_ids):
 async def debate(symbol: str, horizon: str = "1m"):
     symbol = require(symbol)
     label, days = HORIZON.get(horizon, HORIZON["1m"])
-    q = await asyncio.to_thread(quote, symbol)
-    metrics = await asyncio.to_thread(yahoo_records, symbol, "6mo", "1d", 130)
-    news = await asyncio.to_thread(news_for, symbol)
+    q, metrics, news = await asyncio.gather(
+        asyncio.to_thread(quote, symbol),
+        asyncio.to_thread(yahoo_records, symbol, "6mo", "1d", 130),
+        asyncio.to_thread(news_for, symbol),
+    )
     evidence = [{"id": "m_price", "headline": "Adjusted daily price history", "source": "Yahoo Finance via yfinance", "category": "Market data", "date": q["as_of"], "relevance": 0.98, "url": f"https://finance.yahoo.com/quote/{symbol}", "excerpt": f"Last fetched close {q['price']} {q['currency']}; daily change {q['change_pct']:+.2f}%; one-year historical return {q['return_1y_pct']:+.2f}%."}, *news]
     packet = {"symbol": symbol, "name": q["name"], "horizon": label, "trading_days": days, "quote": {k: q[k] for k in ("price", "currency", "change_pct", "return_1y_pct", "volatility_pct", "as_of")}, "recent_metrics": metrics[-1], "evidence": evidence[:8]}
     valid_ids = {item["id"] for item in evidence}
@@ -511,8 +513,10 @@ async def chat(body: ChatIn):
     symbol = require(body.symbol) if body.symbol else None
     context = {}
     if symbol:
-        q = await asyncio.to_thread(quote, symbol)
-        headlines = await asyncio.to_thread(news_for, symbol)
+        q, headlines = await asyncio.gather(
+            asyncio.to_thread(quote, symbol),
+            asyncio.to_thread(news_for, symbol),
+        )
         context = {
             "symbol": symbol,
             "market_snapshot": {key: q[key] for key in ("price", "currency", "change_pct", "return_1y_pct", "volatility_pct", "as_of")},
@@ -527,23 +531,22 @@ async def chat(body: ChatIn):
         + "\nRECENT CONVERSATION: " + json.dumps(history, ensure_ascii=False)
         + "\nUSER QUESTION: " + body.message
     )
-    requests = []
-    if GEMINI_API_KEY:
-        requests.append(("Gemini", call_gemini(prompt, 700)))
+    # Use the lower-latency Groq response for normal chat. Gemini remains the
+    # fallback so a provider outage does not leave the user without an answer.
+    answer, provider = None, None
     if GROQ_API_KEY:
-        requests.append(("Groq", call_groq(prompt, 700)))
-    outputs = await asyncio.gather(*[item[1] for item in requests], return_exceptions=True) if requests else []
-    answers = [{"provider": provider, "answer": result} for (provider, _), result in zip(requests, outputs) if not isinstance(result, Exception)]
-    if len(answers) > 1 and GEMINI_API_KEY:
-        judge_prompt = "Synthesize the two independent SIGNALX answers into one concise, balanced answer. Preserve citations, remove unsupported statements, add no new facts. Return JSON only with an answer string. DRAFTS: " + json.dumps(answers, ensure_ascii=False) + "\nCONTEXT: " + json.dumps(context, ensure_ascii=False)
         try:
-            answer = parse_model_json(await call_gemini(judge_prompt, 700)).get("answer", answers[0]["answer"])
-            provider = "Gemini + Groq"
-        except Exception:
-            answer, provider = answers[0]["answer"], answers[0]["provider"]
-    elif answers:
-        answer, provider = answers[0]["answer"], answers[0]["provider"]
-    else:
+            answer = await call_groq(prompt, 450)
+            provider = "Groq"
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Groq chat unavailable: %s", type(exc).__name__)
+    if answer is None and GEMINI_API_KEY:
+        try:
+            answer = await call_gemini(prompt, 450)
+            provider = "Gemini"
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Gemini chat unavailable: %s", type(exc).__name__)
+    if answer is None:
         answer = "I can help you explore market data, evidence, portfolio concepts, and the SIGNALX research workflow. Add a Gemini and/or Groq key to the backend environment to enable AI-generated responses."
         provider = "Setup assistant"
     return {**meta(), "answer": answer, "provider": provider, "symbol": symbol, "sources": context.get("recent_headlines", []), "agents": ["Bull", "Bear", "Neutral", "Threat Detector", "Judge"]}
